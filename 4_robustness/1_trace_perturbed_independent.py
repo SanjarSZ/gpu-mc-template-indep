@@ -64,7 +64,7 @@ from firm3dpp import cartesian_gpu_tracing
 
 # Coil construction (all perturbation modes) lives in a shared, GPU-free module
 # so the validation script exercises exactly the same code.
-from coil_perturbation import build_perturbed_coils, field_grid_ranges
+from coil_perturbation import build_perturbed_coils, build_coils_no_symmetry, field_grid_ranges
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
 THIS_DIR  = Path(__file__).parent.resolve()
@@ -125,18 +125,21 @@ parser.add_argument(
 )
 parser.add_argument(
     "--perturbation_mode", type=str, default="independent",
-    choices=["independent", "dependent", "original"],
-    help="independent = per-coil independent errors (Task 1, default); "
-         "dependent = one shared sample per base coil propagated by symmetry "
-         "(symmetric/systematic); "
-         "original = exact two-layer reproduction of 1_trace_perturbed.py.",
+    choices=["independent", "dependent", "original", "nosymmetry"],
+    help="independent = per-coil independent errors on the full 40-coil set built "
+         "from 5 base shapes (Task 1, default); "
+         "dependent = one shared sample per base coil propagated by symmetry; "
+         "original = exact two-layer reproduction of 1_trace_perturbed.py; "
+         "nosymmetry = ZERO symmetry: use the coils exactly as stored in the file "
+         "(20 coils) and perturb each independently, no coils_via_symmetries.",
 )
 args    = parser.parse_args()
 pert_id = args.perturbation_id
 mode    = args.perturbation_mode
 
 # Per-mode output dir + filename suffix so the studies never collide.
-SUFFIX = {"independent": "indep", "dependent": "dep", "original": "orig"}[mode]
+SUFFIX = {"independent": "indep", "dependent": "dep", "original": "orig",
+          "nosymmetry": "nosym"}[mode]
 
 OUT_DIR = str(THIS_DIR / f"output_{SUFFIX}") + "/"
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -159,18 +162,36 @@ print(f"{'='*62}\n")
 # pert_id == 0 always means the exact, unperturbed baseline.
 
 all_coils   = load_coils_from_makegrid_file(str(inp.coil_file), order=inp.coil_order)
-base_curves = [all_coils[i].curve for i in range(inp.ncoils)]
 
-build_mode = "baseline" if pert_id == 0 else mode
-coils = build_perturbed_coils(
-    base_curves, inp.current, inp.nfp, inp.sigma, inp.length, pert_id, build_mode
-)
-
-if pert_id == 0:
-    print(f"Using exact (unperturbed) coils — {len(coils)} total.")
+if mode == "nosymmetry":
+    # ZERO symmetry: use every coil in the file exactly as stored (20 coils) and
+    # perturb each independently — coils_via_symmetries is never called.
+    full_curves = [c.curve for c in all_coils]
+    coils = build_coils_no_symmetry(
+        full_curves, inp.current, pert_id, inp.sigma, inp.length,
+    )
+    if pert_id == 0:
+        print(f"Using the {len(coils)} coils from the file, unperturbed (no symmetry op).")
+    else:
+        print(f"Independent perturbation on all {len(coils)} coils from the file "
+              f"(no coils_via_symmetries): sigma={inp.sigma:.1e} m, seed={pert_id}")
 else:
-    print(f"Perturbation ({mode}) applied to {len(coils)} coils: "
-          f"sigma={inp.sigma:.1e} m, L={inp.length:.2f} m, seed={pert_id}")
+    # Symmetric / independent-from-base modes: 5 base shapes -> full 40-coil set.
+    base_curves = [all_coils[i].curve for i in range(inp.ncoils)]
+    build_mode = "baseline" if pert_id == 0 else mode
+    coils = build_perturbed_coils(
+        base_curves, inp.current, inp.nfp, inp.sigma, inp.length, pert_id, build_mode
+    )
+    if pert_id == 0:
+        print(f"Using exact (unperturbed) coils — {len(coils)} total.")
+    else:
+        print(f"Perturbation ({mode}) applied to {len(coils)} coils: "
+              f"sigma={inp.sigma:.1e} m, L={inp.length:.2f} m, seed={pert_id}")
+
+# For the field-grid helper, 'nosymmetry' and 'independent' both mean no symmetry.
+# Baseline (pert_id 0) of a symmetric mode uses the symmetric field; baseline of
+# nosymmetry still uses the no-symmetry field (the 20-coil set lacks the reflection).
+field_mode = mode if (pert_id > 0 or mode == "nosymmetry") else "baseline"
 
 curves = [c.curve for c in coils]
 bs     = BiotSavart(coils)
@@ -210,7 +231,7 @@ sc_particle = SurfaceClassifier(s_input, h=inp.sc_h, p=inp.sc_p)
 # symmetry (nfp_field=1, stellsym=False, full torus in phi, full range in z);
 # for the symmetric modes it uses one field period with stellsym=True.
 rrange, phirange, zrange, nfp_field, stellsym_field = field_grid_ranges(
-    s_input, build_mode, inp.n_r, inp.n_phi, inp.n_z, inp.nfp
+    s_input, field_mode, inp.n_r, inp.n_phi, inp.n_z, inp.nfp
 )
 
 bsh = InterpolatedField(

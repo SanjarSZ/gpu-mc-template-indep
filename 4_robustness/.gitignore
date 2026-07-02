@@ -1,3 +1,9 @@
 output/
 output_indep/
 __pycache__/
+output/
+output_indep/
+output_dep/
+output_orig/
+output_nosym/
+__pycache__/

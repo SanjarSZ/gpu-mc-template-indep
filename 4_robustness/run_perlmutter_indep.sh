@@ -7,9 +7,9 @@
 #SBATCH --gpus-per-task=1
 #SBATCH --gpu-bind=none
 #SBATCH --qos=regular
-#SBATCH --time=00:30:00
+#SBATCH --time=01:00:00
 #SBATCH --output=output_indep/slurm_indep_%A_%a.log
-#SBATCH --array=0-5
+#SBATCH --array=0-11
 # ^^^ Each array job uses all 4 GPUs on the node to run 4 perturbation IDs
 #     in parallel.  Layout:
 #
@@ -25,16 +25,20 @@
 #   6 nodes × 4 GPUs = 24 runs total (1 baseline + 23 perturbations).
 #   Adjust --array=0-N to change ensemble size (covers 4*(N+1) runs).
 #
-# NOTE: this runs the INDEPENDENT per-coil perturbation variant
-#       (1_trace_perturbed_independent.py).  Its outputs go to a SEPARATE
-#       directory, output_indep/, so they are fully isolated from the
-#       symmetric-perturbation results in output/.
+# NOTE: this runs the INDEPENDENT per-coil perturbation variant (Version A):
+#       the 40-coil set is built from 5 base shapes, each coil is perturbed
+#       independently, and the field is built with NO symmetry (nfp=1,
+#       stellsym=False, full torus in phi, full range in z).  Outputs go to a
+#       SEPARATE directory, output_indep/, isolated from the symmetric results.
 #
-#       The independent variant builds the field with stellsym=False by default
-#       (full-period phi grid, nfp x larger), so each run uses more GPU memory
-#       and takes longer to build the interpolant than the symmetric runs.
-#       --time is bumped to 00:30:00 to give margin; raise it if a run is killed
-#       by the walltime.
+#       The no-symmetry field is ~8x larger than the symmetric one (full torus
+#       + full z), so each run takes ~11 min (interpolant build ~5 min + trace
+#       ~6 min) and uses more memory.  With 4 runs sharing a node the interpolant
+#       builds compete for CPU, so --time is set to 01:00:00 for margin; watch
+#       the first array task for out-of-memory and raise resources if needed.
+#
+#       Default mode is 'independent' (Version A).  The failed zero-symmetry
+#       20-coil experiment ('nosymmetry') is NOT used here.
 #
 # Submit with:
 #   mkdir -p output_indep
@@ -43,9 +47,9 @@
 module load python
 conda activate firm3d-simsopt
 
-BASE=$(( SLURM_ARRAY_TASK_ID * 4 ))
+BASE=$(( SLURM_ARRAY_TASK_ID * 2 ))
 
-for i in 0 1 2 3; do
+for i in 0 1; do
     PID=$(( BASE + i ))
     CUDA_VISIBLE_DEVICES=$i python 1_trace_perturbed_independent.py --perturbation_id "$PID" &
 done

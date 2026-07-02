@@ -166,7 +166,7 @@ def field_grid_ranges(surface, mode, n_r, n_phi, n_z, nfp):
     z_max = float(np.max(np.abs(g[:, :, 2])))
     rrange = (float(rs.min()), float(rs.max()), n_r)
 
-    if mode == "independent":
+    if mode in ("independent", "nosymmetry"):
         phirange = (0.0, 2.0 * np.pi, n_phi * nfp)
         zrange   = (-z_max, z_max, 2 * n_z - 1)
         return rrange, phirange, zrange, 1, False
@@ -174,3 +174,68 @@ def field_grid_ranges(surface, mode, n_r, n_phi, n_z, nfp):
     phirange = (0.0, 2.0 * np.pi / nfp, n_phi)
     zrange   = (0.0, z_max, n_z)
     return rrange, phirange, zrange, nfp, True
+
+
+def build_coils_no_symmetry(full_curves, current, seed, sigma, length, force_symmetric=False, nfp=None, ncoils=None):
+    """Build coils using NO symmetry operation at all.
+
+    The curves are used exactly as given (e.g. the 20 coils stored in the
+    makegrid file), and each is perturbed independently.  coils_via_symmetries
+    is never called, so this makes zero symmetry assumption of any kind — it is
+    the "everything false" construction.  It models whatever coil set the file
+    actually contains (here, 20 coils = 5 base shapes x nfp field periods, with
+    no stellarator reflection).
+
+    Parameters
+    ----------
+    full_curves : list of simsopt Curve
+        Every coil to use, exactly as loaded (not just the base shapes).
+    current : float
+        Coil current [A].
+    seed : int
+        RNG seed / perturbation_id.  seed == 0 -> unperturbed baseline.
+    sigma, length : float
+        Gaussian displacement std-dev [m] and correlation length [m].
+    force_symmetric : bool
+        If True, draw ONE sample per base shape and share it across that shape's
+        rotational copies, so the perturbed set keeps the file's rotational
+        symmetry.  This is the "when it happens to be symmetric" case used to
+        confirm the no-symmetry construction reduces to the symmetric result.
+        Requires nfp and ncoils (the file is ordered as ncoils base shapes
+        repeated across nfp field periods).
+    nfp, ncoils : int
+        Needed only when force_symmetric=True.
+
+    Returns
+    -------
+    list of simsopt Coil (one per input curve; no symmetry copies added).
+    """
+    n_total  = len(full_curves)
+    currents = [Current(current) for _ in range(n_total)]
+
+    # Unperturbed baseline: the coils exactly as they are in the file.
+    if seed == 0:
+        return [Coil(c, cur) for c, cur in zip(full_curves, currents)]
+
+    rg      = Generator(PCG64DXSM(seed))
+    sampler = GaussianSampler(full_curves[0].quadpoints, sigma, length, n_derivs=1)
+
+    if not force_symmetric:
+        # Fully independent: a fresh sample for every coil in the file.
+        return [
+            Coil(CurvePerturbed(c, PerturbationSample(sampler, randomgen=rg)), cur)
+            for c, cur in zip(full_curves, currents)
+        ]
+
+    # Forced-symmetric: one sample per base shape, shared across its rotational
+    # copies.  Assumes the file lists ncoils base shapes then their copies per
+    # field period, i.e. coil i and coil i+ncoils, i+2*ncoils, ... are copies of
+    # the same base shape.
+    if nfp is None or ncoils is None:
+        raise ValueError("force_symmetric=True requires nfp and ncoils")
+    base_samples = [PerturbationSample(sampler, randomgen=rg) for _ in range(ncoils)]
+    coils = []
+    for j, (c, cur) in enumerate(zip(full_curves, currents)):
+        sample = base_samples[j % ncoils]     # share the base shape's sample
+        coils.append(Coil(CurvePerturbed(c, sample), cur))
+    return coils
